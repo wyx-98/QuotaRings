@@ -1,0 +1,17 @@
+build/
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserdata/
+*.xcworkspace/xcuserdata/
+.DS_Store
+.agent-handoff/
+.quota-tests.*
+.widget-preview.*
+.quota-check*
+snapshot.json
+.env
+.env.*
+*.p12
+*.cer
+*.pem

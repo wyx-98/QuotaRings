@@ -1,0 +1,89 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check scripts and configuration
+        run: |
+          for script in install.sh sign.sh autostart.sh Tools/render-preview.sh Tests/run.sh; do
+            bash -n "$script"
+          done
+          plutil -lint Config/*.plist Config/*.entitlements QuotaRings.xcodeproj/project.pbxproj
+
+      - name: Run offline tests
+        run: ./Tests/run.sh
+
+      - name: Build and check unsigned app and widget
+        run: |
+          set -euo pipefail
+          group=TESTTEAM12.quotarings.shared
+          mkdir -p build
+          for mode in Debug Release; do
+            log="build/$mode.log"
+            xcodebuild -project QuotaRings.xcodeproj -scheme QuotaRings \
+              -configuration "$mode" -destination 'generic/platform=macOS' \
+              -derivedDataPath build/ci QUOTA_RINGS_APP_GROUP="$group" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" build 2>&1 | tee "$log"
+            if grep -E '(^|[[:space:]])(warning|error):' "$log"; then
+              exit 1
+            fi
+
+            app="build/ci/Build/Products/$mode/QuotaRings.app/Contents"
+            widget="$app/PlugIns/QuotaRingsWidget.appex/Contents"
+            for bundle in "$app" "$widget"; do
+              plist="$bundle/Info.plist"
+              test "$(plutil -extract QuotaRingsAppGroup raw "$plist")" = "$group"
+              for key in CFBundleShortVersionString CFBundleVersion; do
+                version=$(plutil -extract "$key" raw "$plist")
+                [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]]
+                test "$version" = "$(plutil -extract "$key" raw "$app/Info.plist")"
+              done
+            done
+            test "$(plutil -extract CFBundleIconFile raw "$app/Info.plist")" = AppIcon
+            test "$(plutil -extract LSApplicationCategoryType raw "$app/Info.plist")" = public.app-category.developer-tools
+            test ! -e "$widget/Resources/AppIcon.icns"
+            cmp Resources/AppIcon.icns "$app/Resources/AppIcon.icns"
+            icons="build/$mode.iconset"
+            iconutil -c iconset "$app/Resources/AppIcon.icns" -o "$icons"
+            for size in 16 32 128 256 512; do
+              for suffix in '' '@2x'; do
+                test -s "$icons/icon_${size}x${size}${suffix}.png"
+              done
+            done
+          done
+
+      - name: Render offline previews
+        run: |
+          ./Tools/render-preview.sh "" ./build/ci-preview
+          for size in small medium large; do
+            image="build/ci-preview/preview-widget-$size.png"
+            test -s "$image"
+            file -b "$image" | grep -q '^PNG image data'
+          done
+
+      - name: Scan source and configuration for private identifiers
+        run: |
+          pattern='[A-Za-z0-9]{10}\.quotarings\.shared|/Users/|\.claude/settings\.json|ANTHROPIC_AUTH_TOKEN'
+          if LC_ALL=C grep -rIlE "$pattern" Sources Config Tests Tools *.sh QuotaRings.xcodeproj/project.pbxproj; then
+            echo "Found a private identifier in the listed files." >&2
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
