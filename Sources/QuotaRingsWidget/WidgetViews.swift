@@ -113,34 +113,64 @@ struct RingColumnCell: View {
     private var style: RingStyle { RingStyle(item: item) }
     /// 环越小，胶囊越窄，避免把一列撑宽。
     private var capsulePadding: CGFloat { ringSize >= 34 ? 5 : 3 }
+    private var percentFontSize: CGFloat { Self.percentFontSize(for: ringSize) }
+    private var subTextFontSize: CGFloat { Self.subTextFontSize(for: ringSize) }
+    private var capsuleHeight: CGFloat { Self.capsuleHeight(for: ringSize) }
+    private var subTextHeight: CGFloat { Self.subTextHeight(for: ringSize) }
+
+    static func percentFontSize(for ringSize: CGFloat) -> CGFloat {
+        min(max(9, ringSize * 0.32), 11.5)
+    }
+
+    static func subTextFontSize(for ringSize: CGFloat) -> CGFloat {
+        max(7, ringSize * 0.24)
+    }
+
+    /// 固定胶囊和副标题高度，避免字体缩放或副标题为空时引发跨列错位。
+    static func capsuleHeight(for ringSize: CGFloat) -> CGFloat {
+        ceil(percentFontSize(for: ringSize) * 1.2) + 2
+    }
+
+    static func subTextHeight(for ringSize: CGFloat) -> CGFloat {
+        ceil(subTextFontSize(for: ringSize) * 1.35)
+    }
+
+    static func height(ringSize: CGFloat, showsCountdown: Bool, spacing: CGFloat) -> CGFloat {
+        let base = ringSize + spacing + capsuleHeight(for: ringSize)
+        return showsCountdown ? base + spacing + subTextHeight(for: ringSize) : base
+    }
 
     var body: some View {
         VStack(spacing: spacing) {
             RingGlyph(item: item, ringSize: ringSize)
 
             Text(item.percentText)
-                .font(.system(size: min(max(9, ringSize * 0.32), 11.5), weight: .semibold, design: .rounded))
+                .font(.system(size: percentFontSize, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(style.percent)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .padding(.horizontal, capsulePadding)
-                .padding(.vertical, 1)
+                .frame(height: capsuleHeight)
                 .background(Capsule().fill(style.capsule))
 
-            let subText = item.subText(at: now)
-            if showsCountdown && !subText.isEmpty {
+            if showsCountdown {
+                let subText = item.subText(at: now)
                 Text(subText)
-                    .font(.system(size: max(7, ringSize * 0.24), weight: .regular, design: .rounded))
+                    .font(.system(size: subTextFontSize, weight: .regular, design: .rounded))
                     .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 1)
+                    .frame(height: subTextHeight)
             }
         }
+        .frame(maxWidth: .infinity)
     }
 }
 
-/// 一家软件占一列：列头是软件名，下面 5h 在上、周在下，一一对应。
+/// 一家软件占一列：列头是软件名，下面固定为 5h（上槽）和 周（下槽）双行网格；
+/// 无窗口概念的单环项（电量、余额等）在双槽之间垂直居中。
 struct SoftwareColumn: View {
     let key: String
     let items: [SnapshotItem]
@@ -148,47 +178,87 @@ struct SoftwareColumn: View {
     let showsCountdown: Bool
     /// 小号列太窄，列头只留软件名，颜色已经能区分。
     var showsHeaderIcon: Bool = true
+    var headerSpacing: CGFloat = 3
+    var cellSpacing: CGFloat = 2
+    var slotSpacing: CGFloat = 2
     var now: Date = Date()
 
     private var tint: WidgetTint { WidgetTint.forID(items.first?.id ?? key) }
+    private var headerFontSize: CGFloat { min(max(7.5, ringSize * 0.285), 9) }
+    private var headerIconSize: CGFloat { min(max(7, ringSize * 0.25), 8) }
+    private var headerHeight: CGFloat { ceil(headerFontSize * 1.35) }
+    private var headerHorizontalPadding: CGFloat { 2 }
 
-    /// 只有一格的列按内容对齐：5h 靠上、只有周靠下、电量余额这类居中。
-    private var needsLeadingSpacer: Bool {
-        guard items.count == 1 else { return false }
-        return QuotaCatalog.rank(items[0].id) != 0
+    private var topItem: SnapshotItem? {
+        if items.count >= 2 { return items[0] }
+        guard let first = items.first, QuotaCatalog.rank(first.id) == 0 else { return nil }
+        return first
     }
 
-    private var needsTrailingSpacer: Bool {
-        guard let first = items.first else { return false }
-        if items.count == 1 { return QuotaCatalog.rank(first.id) != 1 }
-        return true
+    private var bottomItem: SnapshotItem? {
+        if items.count >= 2 { return items[1] }
+        guard let first = items.first, QuotaCatalog.rank(first.id) == 1 else { return nil }
+        return first
+    }
+
+    private var centeredItem: SnapshotItem? {
+        guard items.count == 1, let first = items.first, QuotaCatalog.rank(first.id) == 2 else { return nil }
+        return first
     }
 
     var body: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: headerSpacing) {
             header
-            if needsLeadingSpacer { Spacer(minLength: 0) }
-            ForEach(Array(items.prefix(2))) { item in
-                RingColumnCell(item: item, ringSize: ringSize, showsCountdown: showsCountdown, now: now)
+            ZStack {
+                VStack(spacing: slotSpacing) {
+                    slot(topItem)
+                    slot(bottomItem)
+                }
+                if let centeredItem {
+                    RingColumnCell(item: centeredItem,
+                                   ringSize: ringSize,
+                                   showsCountdown: showsCountdown,
+                                   spacing: cellSpacing,
+                                   now: now)
+                }
             }
-            if needsTrailingSpacer { Spacer(minLength: 0) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func slot(_ item: SnapshotItem?) -> some View {
+        Group {
+            if let item {
+                RingColumnCell(item: item,
+                               ringSize: ringSize,
+                               showsCountdown: showsCountdown,
+                               spacing: cellSpacing,
+                               now: now)
+            } else {
+                Color.clear
+                    .frame(height: RingColumnCell.height(ringSize: ringSize,
+                                                         showsCountdown: showsCountdown,
+                                                         spacing: cellSpacing))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var header: some View {
         HStack(spacing: 2) {
             if showsHeaderIcon {
                 Image(systemName: QuotaCatalog.softwareSymbol(for: key))
-                    .font(.system(size: min(max(7, ringSize * 0.26), 8), weight: .semibold))
+                    .font(.system(size: headerIconSize, weight: .semibold))
             }
             Text(QuotaCatalog.softwareName(for: key))
-                .font(.system(size: min(max(7.5, ringSize * 0.30), 9), weight: .semibold, design: .rounded))
+                .font(.system(size: headerFontSize, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .minimumScaleFactor(0.55)
         }
         .foregroundStyle(tint.solid)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, headerHorizontalPadding)
+        .frame(maxWidth: .infinity, minHeight: headerHeight, maxHeight: headerHeight)
     }
 }
 
@@ -271,13 +341,13 @@ struct QuotaRingsWidgetView: View {
             }
             .padding(12)
         } else {
-            VStack(spacing: 5) {
+            VStack(spacing: outerSpacing) {
                 ForEach(columnRows.indices, id: \.self) { index in
                     row(columnRows[index])
                 }
                 WidgetFooter(generatedAt: snapshot.generatedAt, now: now)
             }
-            .padding(padding)
+            .padding(contentInsets)
         }
     }
 
@@ -301,6 +371,9 @@ struct QuotaRingsWidgetView: View {
                                ringSize: ringSize,
                                showsCountdown: showsCountdown,
                                showsHeaderIcon: family != .systemSmall,
+                               headerSpacing: headerSpacing,
+                               cellSpacing: cellSpacing,
+                               slotSpacing: slotSpacing,
                                now: now)
                     .frame(width: fixedColumnWidth)
             }
@@ -320,11 +393,35 @@ struct QuotaRingsWidgetView: View {
     /// 小号太挤，只放环和百分比；中号、大号带重置倒计时。
     private var showsCountdown: Bool { family != .systemSmall }
 
-    private var padding: CGFloat {
+    private var contentInsets: EdgeInsets {
         switch family {
-        case .systemSmall: return 10
-        case .systemMedium: return 8
-        default: return 12
+        case .systemSmall: return EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        case .systemMedium: return EdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10)
+        default: return EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+        }
+    }
+
+    private var outerSpacing: CGFloat {
+        switch family {
+        case .systemMedium: return 3
+        case .systemLarge: return 6
+        default: return 4
+        }
+    }
+
+    private var headerSpacing: CGFloat {
+        family == .systemMedium ? 2 : 3
+    }
+
+    private var cellSpacing: CGFloat {
+        family == .systemLarge ? 1.5 : 2
+    }
+
+    private var slotSpacing: CGFloat {
+        switch family {
+        case .systemSmall: return 4
+        case .systemMedium: return 2
+        default: return 3
         }
     }
 }
